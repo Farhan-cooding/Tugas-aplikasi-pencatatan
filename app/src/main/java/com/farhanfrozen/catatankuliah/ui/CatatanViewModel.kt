@@ -1,90 +1,148 @@
 package com.farhanfrozen.catatankuliah.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.farhanfrozen.catatankuliah.data.Catatan
+import com.farhanfrozen.catatankuliah.data.CatatanDatabase
 import com.farhanfrozen.catatankuliah.data.CatatanRepository
+import com.farhanfrozen.catatankuliah.data.PengaturanDataStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class CatatanViewModel(
-    private val repository: CatatanRepository = CatatanRepository()
-) : ViewModel() {
+/**
+ * Pemilik state layar. Database dibuat di sini karena butuh Context aplikasi,
+ * bukan karena UI boleh mengenal Room.
+ *
+ * AndroidViewModel memberi Application. Jangan menyimpan Activity di ViewModel.
+ */
+class CatatanViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = CatatanRepository(
+        dao = CatatanDatabase.getInstance(application).catatanDao(),
+        pengaturan = PengaturanDataStore(application)
+    )
 
-    private val _uiState = MutableStateFlow(CatatanUiState(isLoading = true))
+    private val _uiState = MutableStateFlow(CatatanUiState())
     val uiState: StateFlow<CatatanUiState> = _uiState.asStateFlow()
 
-    init {
-        muatDataAwal()
-    }
+    private var namaInputSudahDisiapkan = false
 
-    private fun muatDataAwal() {
+    init {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val data = repository.ambilSemuaCatatan()
-            _uiState.update { it.copy(isLoading = false, daftarCatatan = data) }
+            combine(
+                repository.catatan,
+                repository.namaPengguna,
+                repository.tampilkanIsi
+            ) { daftar, nama, tampilkan ->
+                Triple(daftar, nama, tampilkan)
+            }.collect { (daftar, nama, tampilkan) ->
+                _uiState.update { state ->
+                    val namaInput = if (namaInputSudahDisiapkan) state.namaInput else nama
+                    namaInputSudahDisiapkan = true
+                    state.copy(
+                        daftar = daftar,
+                        namaTersimpan = nama,
+                        namaInput = namaInput,
+                        tampilkanIsi = tampilkan,
+                        sedangMemuat = false
+                    )
+                }
+            }
         }
     }
 
     fun onEvent(event: CatatanEvent) {
         when (event) {
-            is CatatanEvent.OnJudulChanged -> {
-                _uiState.update { it.copy(judulInput = event.value, errorMessage = null) }
-            }
-            is CatatanEvent.OnMataKuliahChanged -> {
-                _uiState.update { it.copy(mataKuliahInput = event.value, errorMessage = null) }
-            }
-            is CatatanEvent.OnDeadlineChanged -> {
-                _uiState.update { it.copy(deadlineInput = event.value, errorMessage = null) }
-            }
-            is CatatanEvent.OnIsiChanged -> {
-                _uiState.update { it.copy(isiInput = event.value, errorMessage = null) }
-            }
-            is CatatanEvent.OnSimpanClicked -> {
-                simpanCatatan()
-            }
-            is CatatanEvent.OnHapusClicked -> {
-                hapusCatatan(event.id)
-            }
-        }
-    }
-
-    private fun simpanCatatan() {
-        val state = _uiState.value
-        if (state.judulInput.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Nama tugas tidak boleh kosong") }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val tugasBaru = Catatan(
-                judul = state.judulInput.trim(),
-                mataKuliah = state.mataKuliahInput.trim().ifBlank { "Umum" },
-                deadline = state.deadlineInput.trim().ifBlank { "-" },
-                isi = state.isiInput.trim()
-            )
-            val updatedList = repository.tambahCatatan(tugasBaru)
-            _uiState.update {
+            is CatatanEvent.JudulBerubah ->
+                _uiState.update { it.copy(judulInput = event.nilai, pesan = null) }
+            is CatatanEvent.IsiBerubah ->
+                _uiState.update { it.copy(isiInput = event.nilai, pesan = null) }
+            CatatanEvent.Simpan -> simpan()
+            is CatatanEvent.Hapus -> hapus(event.id)
+            is CatatanEvent.MulaiUbah -> _uiState.update {
                 it.copy(
-                    judulInput = "",
-                    mataKuliahInput = "",
-                    deadlineInput = "",
-                    isiInput = "",
-                    daftarCatatan = updatedList,
-                    isLoading = false
+                    catatanYangDiedit = event.catatan,
+                    judulInput = event.catatan.judul,
+                    isiInput = event.catatan.isi,
+                    pesan = null
                 )
             }
+            CatatanEvent.BatalUbah -> bersihkanForm()
+            is CatatanEvent.NamaBerubah ->
+                _uiState.update { it.copy(namaInput = event.nilai) }
+            CatatanEvent.SimpanNama -> simpanNama()
+            is CatatanEvent.TampilkanIsiBerubah -> ubahTampilanIsi(event.nilai)
         }
     }
 
-    private fun hapusCatatan(id: Long) {
+    private fun simpan() {
+        val sekarang = _uiState.value
+        if (sekarang.judulInput.isBlank()) {
+            _uiState.update { it.copy(pesan = "Judul tidak boleh kosong") }
+            return
+        }
+        val judul = sekarang.judulInput.trim()
+        val isi = sekarang.isiInput.trim()
+        val yangDiedit = sekarang.catatanYangDiedit
+
         viewModelScope.launch {
-            val updatedList = repository.hapusCatatan(id)
-            _uiState.update { it.copy(daftarCatatan = updatedList) }
+            if (yangDiedit == null) {
+                repository.tambah(judul, isi)
+                _uiState.update {
+                    it.copy(judulInput = "", isiInput = "", pesan = "Catatan tersimpan di perangkat")
+                }
+            } else {
+                repository.ubah(yangDiedit.copy(judul = judul, isi = isi))
+                _uiState.update {
+                    it.copy(
+                        judulInput = "",
+                        isiInput = "",
+                        catatanYangDiedit = null,
+                        pesan = "Catatan diperbarui"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hapus(id: Long) {
+        viewModelScope.launch {
+            repository.hapus(id)
+            _uiState.update { state ->
+                val sedangMengeditIni = state.catatanYangDiedit?.id == id
+                if (sedangMengeditIni) {
+                    state.copy(
+                        catatanYangDiedit = null,
+                        judulInput = "",
+                        isiInput = "",
+                        pesan = "Catatan dihapus"
+                    )
+                } else {
+                    state.copy(pesan = "Catatan dihapus")
+                }
+            }
+        }
+    }
+
+    private fun simpanNama() {
+        val nama = _uiState.value.namaInput
+        viewModelScope.launch {
+            repository.simpanNama(nama)
+        }
+    }
+
+    private fun ubahTampilanIsi(tampilkan: Boolean) {
+        viewModelScope.launch {
+            repository.simpanTampilkanIsi(tampilkan)
+        }
+    }
+
+    private fun bersihkanForm() {
+        _uiState.update {
+            it.copy(judulInput = "", isiInput = "", catatanYangDiedit = null, pesan = null)
         }
     }
 }

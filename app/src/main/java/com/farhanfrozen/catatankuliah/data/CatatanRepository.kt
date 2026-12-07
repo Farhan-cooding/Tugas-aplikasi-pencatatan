@@ -1,39 +1,38 @@
 package com.farhanfrozen.catatankuliah.data
 
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 
-class CatatanRepository {
-    private val daftarCatatan = mutableListOf(
-        Catatan(
-            id = 1L,
-            judul = "Implementasi State & ViewModel",
-            mataKuliah = "Pemrograman Mobile",
-            deadline = "5 Desember 2026",
-            isi = "Membuat aplikasi Jetpack Compose dengan 4 kolom input dan state preview."
-        ),
-        Catatan(
-            id = 2L,
-            judul = "Perancangan ERD & DFD",
-            mataKuliah = "Rekayasa Perangkat Lunak",
-            deadline = "8 Desember 2026",
-            isi = "Menyelesaikan diagram konteks hingga DFD Level 2."
-        )
-    )
+/**
+ * Satu-satunya pintu data bagi ViewModel.
+ *
+ * ViewModel tidak tahu catatan berasal dari Room dan pengaturan berasal dari DataStore.
+ * Kalau sumbernya berganti, fungsi di kelas ini yang tetap dikenali lapisan atas.
+ */
+class CatatanRepository(
+    private val dao: CatatanDao,
+    private val pengaturan: PengaturanDataStore
+) {
+    val catatan: Flow<List<Catatan>> = dao.amatiSemua()
+    val namaPengguna: Flow<String> = pengaturan.namaPengguna
+    val tampilkanIsi: Flow<Boolean> = pengaturan.tampilkanIsi
 
-    suspend fun ambilSemuaCatatan(): List<Catatan> {
-        delay(800) // Simulasi loading jaringan/database
-        return daftarCatatan.toList()
+    suspend fun tambah(judul: String, isi: String) {
+        dao.sisipkan(Catatan(judul = judul, isi = isi))
     }
 
-    suspend fun tambahCatatan(catatan: Catatan): List<Catatan> {
-        delay(300)
-        daftarCatatan.add(0, catatan)
-        return daftarCatatan.toList()
+    suspend fun ubah(catatan: Catatan) {
+        dao.perbarui(catatan)
     }
 
-    suspend fun hapusCatatan(id: Long): List<Catatan> {
-        delay(200)
-        daftarCatatan.removeAll { it.id == id }
-        return daftarCatatan.toList()
+    suspend fun hapus(id: Long) {
+        dao.hapusById(id)
+    }
+
+    suspend fun simpanNama(nama: String) {
+        pengaturan.simpanNama(nama)
+    }
+
+    suspend fun simpanTampilkanIsi(tampilkan: Boolean) {
+        pengaturan.simpanTampilkanIsi(tampilkan)
     }
 }
